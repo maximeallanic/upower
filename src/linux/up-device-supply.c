@@ -36,6 +36,7 @@
 #include "up-constants.h"
 #include "up-device-supply.h"
 #include "up-common.h"
+#include "up-pen-battery.h"
 
 struct UpDeviceSupplyPrivate
 {
@@ -315,6 +316,23 @@ up_device_supply_refresh_device (UpDeviceSupply *supply,
 	if (g_udev_device_has_sysfs_attr_uncached (native, "present"))
 		is_present = g_udev_device_get_sysfs_attr_as_boolean_uncached (native, "present");
 
+	/* The battery of an internal pen speaks for every battery of that pen:
+	 * it reads the digitizer's, and the pen charger's, and shows the one with
+	 * the most recent news, or hides itself (see up-pen-battery.c). The
+	 * digitizer is not asked for a level before it reported one. */
+	if (up_pen_battery_is_pen (device)) {
+		UpDeviceState pen_state = UP_DEVICE_STATE_UNKNOWN;
+		gdouble pen_percentage = 0.0;
+
+		if (is_present) {
+			pen_percentage = g_udev_device_get_sysfs_attr_as_double_uncached (native, "capacity");
+			pen_state = up_device_supply_get_state (native);
+		}
+		up_pen_battery_refresh (device, reason, is_present && pen_percentage >= 0.0,
+					pen_state, pen_percentage);
+		return TRUE;
+	}
+
 	/* Batteries reached over a wireless link report whether it is up */
 	if (g_udev_device_has_sysfs_attr_uncached (native, "online")) {
 		gboolean is_power_supply;
@@ -384,6 +402,7 @@ up_device_supply_sibling_discovered_guess_type (UpDevice *device,
 	g_autoptr (GUdevDevice) parent_sibling = NULL;
 	UpDeviceKind cur_type, new_type;
 	gboolean is_same_parent = FALSE;
+	gboolean is_power_supply, is_internal_pen;
 	g_autofree gchar *new_model_name = NULL;
 	g_autofree gchar *model_name = NULL;
 	g_autofree gchar *serial_number = NULL;
@@ -474,6 +493,11 @@ up_device_supply_sibling_discovered_guess_type (UpDevice *device,
 
 	new_type = UP_DEVICE_KIND_UNKNOWN;
 
+	/* The digitizer of an internal pen makes this battery the pen's */
+	g_object_get (device, "power-supply", &is_power_supply, NULL);
+	is_internal_pen = !is_power_supply &&
+			  up_pen_battery_input_is_internal_pen (input);
+
 	for (i = 0; i < G_N_ELEMENTS (types); i++) {
 		if (g_udev_device_get_property_as_boolean (input, types[i].prop)) {
 			new_type = types[i].type;
@@ -487,6 +511,11 @@ up_device_supply_sibling_discovered_guess_type (UpDevice *device,
 			break;
 		}
 	}
+
+	/* A pen stays a pen whatever other input node the digitizer exposes */
+	if (is_internal_pen ||
+	    (new_type != UP_DEVICE_KIND_UNKNOWN && up_pen_battery_is_pen (device)))
+		new_type = UP_DEVICE_KIND_PEN;
 
 	/* Match audio sub-type */
 	if (new_type == UP_DEVICE_KIND_OTHER_AUDIO) {
@@ -546,6 +575,9 @@ up_device_supply_sibling_discovered_guess_type (UpDevice *device,
 			g_object_set (device, "type", new_type, NULL);
 		}
 	}
+
+	if (is_internal_pen)
+		up_pen_battery_add_pen (device);
 }
 
 static void
@@ -717,6 +749,12 @@ up_device_supply_coldplug (UpDevice *device)
 	if (type != UP_DEVICE_KIND_LINE_POWER)
 		g_object_set (device, "poll-timeout", UP_DAEMON_SHORT_TIMEOUT, NULL);
 
+	/* The pen charger of the machine is part of the pen: never shown alone */
+	if (!is_power_supply && up_pen_battery_native_is_charger (native)) {
+		up_pen_battery_add_charger (device);
+		g_object_set (device, "disconnected", TRUE, NULL);
+	}
+
 	return TRUE;
 }
 
@@ -734,6 +772,11 @@ up_device_supply_refresh (UpDevice *device, UpRefreshReason reason)
 		updated = up_device_supply_refresh_line_power (supply, reason);
 	} else {
 		updated = up_device_supply_refresh_device (supply, reason);
+
+		/* A pen charger is folded into the pen it charges, whatever its
+		 * level said (a charger without a pen has none) */
+		if (up_pen_battery_native_is_charger (G_UDEV_DEVICE (up_device_get_native (device))))
+			up_pen_battery_charger_refreshed (device, reason);
 	}
 
 	/* reset time if we got new data */

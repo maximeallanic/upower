@@ -37,6 +37,7 @@ typedef enum {
 	UP_REFRESH_RESUME,
 	UP_REFRESH_EVENT,
 	UP_REFRESH_LINE_POWER,
+	UP_REFRESH_PEN_CHARGER,
 } UpRefreshReason;
 
 struct _UpDeviceClass

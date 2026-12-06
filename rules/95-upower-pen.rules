@@ -1,0 +1,6 @@
+# The pen charger of the ChromeOS embedded controller reports the pen docked in
+# the machine. UPower folds it into the pen's own battery instead of showing a
+# second battery for one pen (see src/linux/up-pen-battery.c).
+ACTION=="remove", GOTO="up_pen_end"
+SUBSYSTEM=="power_supply", DRIVERS=="cros-ec-pchg", ENV{UPOWER_PEN_CHARGER}="1"
+LABEL="up_pen_end"

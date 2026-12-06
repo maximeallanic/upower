@@ -5329,6 +5329,81 @@ class Tests(dbusmock.DBusTestCase):
         )
         self.stop_daemon()
 
+    def test_model_override_from_udev_property(self):
+        """UPOWER_MODEL renames a device battery, whatever its input node is called"""
+
+        i2c = self.testbed.add_device("i2c", "i2c-ELAN2513:00", None, [], [])
+        hid = self.testbed.add_device("hid", "0018:04F3:2F75.0002", i2c, [], [])
+        self.testbed.add_device(
+            "power_supply",
+            "hid-0018:04F3:2F75.0002-battery-7",
+            hid,
+            [
+                "type",
+                "Battery",
+                "scope",
+                "Device",
+                "present",
+                "1",
+                "online",
+                "1",
+                "status",
+                "Discharging",
+                "capacity",
+                "64",
+                "model_name",
+                "ELAN2513:00 04F3:2F75",
+            ],
+            ["UPOWER_MODEL", "Stylet"],
+        )
+        self.testbed.add_device(
+            "input",
+            "input/input14",
+            hid,
+            ["name", "ELAN2513:00 04F3:2F75 Stylus"],
+            ["ID_INPUT_TABLET", "1", "ID_INTEGRATION", "internal"],
+        )
+
+        self.start_daemon()
+        devs = self.proxy.EnumerateDevices()
+        self.assertEqual(len(devs), 1, devs)
+        self.assertEqual(self.get_dbus_dev_property(devs[0], "Model"), "Stylet")
+        self.assertAlmostEqual(self.get_dbus_dev_property(devs[0], "Percentage"), 64.0)
+        self.stop_daemon()
+
+    def test_model_override_ignores_empty_property(self):
+        """An empty UPOWER_MODEL leaves the kernel's name alone"""
+
+        parent = self.testbed.add_device("usb", "usb1", None, [], [])
+        self.testbed.add_device(
+            "power_supply",
+            "mouse-battery",
+            parent,
+            [
+                "type",
+                "Battery",
+                "scope",
+                "Device",
+                "present",
+                "1",
+                "online",
+                "1",
+                "status",
+                "Discharging",
+                "capacity",
+                "50",
+                "model_name",
+                "Kernel mouse",
+            ],
+            ["UPOWER_MODEL", ""],
+        )
+
+        self.start_daemon()
+        devs = self.proxy.EnumerateDevices()
+        self.assertEqual(len(devs), 1, devs)
+        self.assertEqual(self.get_dbus_dev_property(devs[0], "Model"), "Kernel mouse")
+        self.stop_daemon()
+
     def test_virtual_unparented_device(self):
         """Unparented virtual input device"""
 

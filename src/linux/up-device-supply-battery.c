@@ -397,6 +397,13 @@ up_device_supply_battery_refresh (UpDevice *device,
 	model = up_make_safe_string (get_sysfs_attr_uncached (native, "model_name"));
 	serial = up_make_safe_string (get_sysfs_attr_uncached (native, "serial_number"));
 
+	/* A udev rule may name the battery (UPOWER_MODEL) */
+	if (g_udev_device_get_property (native, "UPOWER_MODEL") != NULL &&
+	    g_udev_device_get_property (native, "UPOWER_MODEL")[0] != '\0') {
+		g_free (model);
+		model = up_make_safe_string (g_strdup (g_udev_device_get_property (native, "UPOWER_MODEL")));
+	}
+
 	info.vendor = vendor;
 	info.model = model;
 	info.serial = serial;

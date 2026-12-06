@@ -1229,6 +1229,93 @@ class Tests(dbusmock.DBusTestCase):
         )
         self.stop_daemon()
 
+    def test_display_pending_charge_held_by_threshold(self):
+        """Discharging on AC above the charge start threshold is pending-charge"""
+
+        if not self.polkit:
+            self.start_polkitd({})
+        self.polkit_obj.SetAllowed(["org.freedesktop.UPower.enable-charging-limit"])
+
+        ac = self.testbed.add_device(
+            "power_supply", "AC", None, ["type", "Mains", "online", "1"], []
+        )
+        bat0 = self.testbed.add_device(
+            "power_supply",
+            "BAT0",
+            None,
+            [
+                "type",
+                "Battery",
+                "present",
+                "1",
+                "status",
+                "Discharging",
+                "energy_full",
+                "60000000",
+                "energy_full_design",
+                "80000000",
+                "energy_now",
+                "46200000",
+                "power_now",
+                "500000",
+                "capacity",
+                "77",
+                "voltage_now",
+                "12000000",
+                "charge_control_start_threshold",
+                "75",
+                "charge_control_end_threshold",
+                "80",
+            ],
+            [],
+        )
+        self.testbed.set_property(
+            "/sys/class/power_supply/BAT0", "CHARGE_LIMIT", "75,80"
+        )
+
+        self.start_daemon()
+        devs = self.proxy.EnumerateDevices()
+        bat0_up = [d for d in devs if d.endswith("BAT0")][0]
+
+        # Thresholds disabled: a discharge on AC is a discharge
+        self.assertEqual(
+            self.get_dbus_display_property("State"), UP_DEVICE_STATE_DISCHARGING
+        )
+
+        self.enable_charge_limits(bat0_up, True)
+        self.testbed.uevent(bat0, "change")
+        time.sleep(0.5)
+        self.assertEqual(
+            self.get_dbus_display_property("State"), UP_DEVICE_STATE_PENDING_CHARGE
+        )
+        self.assertEqual(self.get_dbus_display_property("TimeToEmpty"), 0)
+        self.assertEqual(self.get_dbus_display_property("WarningLevel"), 1)
+        # The battery device still reports what the kernel says
+        self.assertEqual(
+            self.get_dbus_dev_property(bat0_up, "State"), UP_DEVICE_STATE_DISCHARGING
+        )
+
+        # Below the start threshold the firmware should charge: a real discharge
+        self.testbed.set_attribute(bat0, "capacity", "74")
+        self.testbed.set_attribute(bat0, "energy_now", "44400000")
+        self.testbed.uevent(bat0, "change")
+        time.sleep(0.5)
+        self.assertEqual(
+            self.get_dbus_display_property("State"), UP_DEVICE_STATE_DISCHARGING
+        )
+
+        # On battery power nothing is held
+        self.testbed.set_attribute(bat0, "capacity", "77")
+        self.testbed.set_attribute(bat0, "energy_now", "46200000")
+        self.testbed.set_attribute(ac, "online", "0")
+        self.testbed.uevent(ac, "change")
+        time.sleep(0.5)
+        self.assertEqual(
+            self.get_dbus_display_property("State"), UP_DEVICE_STATE_DISCHARGING
+        )
+
+        self.stop_daemon()
+
     def test_kernel_capacity_level_and_voltage_min_max_exporting(self):
         """Exporting capacity_level, voltage_{max,min}_design attributes"""
 

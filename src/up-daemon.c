@@ -133,6 +133,35 @@ up_daemon_get_number_devices_of_type (UpDaemon *daemon, UpDeviceKind type)
 }
 
 /**
+ * up_daemon_battery_is_held_by_threshold:
+ *
+ * Whether the charge threshold keeps the battery from charging: AC is online
+ * and the battery is at or above the level where charging resumes, which is
+ * the start threshold, or the end threshold when there is no start threshold.
+ **/
+static gboolean
+up_daemon_battery_is_held_by_threshold (gboolean ac_online,
+					gboolean charge_threshold_enabled,
+					guint charge_start_threshold,
+					guint charge_end_threshold,
+					gdouble percentage)
+{
+	guint resume_level;
+
+	if (!ac_online || !charge_threshold_enabled)
+		return FALSE;
+
+	if (charge_start_threshold > 0 && charge_start_threshold < 100)
+		resume_level = charge_start_threshold;
+	else if (charge_end_threshold > 0 && charge_end_threshold < 100)
+		resume_level = charge_end_threshold;
+	else
+		return FALSE;
+
+	return percentage >= resume_level;
+}
+
+/**
  * up_daemon_update_display_battery:
  *
  * Update our internal state.
@@ -160,6 +189,7 @@ up_daemon_update_display_battery (UpDaemon *daemon)
 
 	gboolean state_all_discharging = TRUE;
 	gboolean state_any_discharging = FALSE;
+	gboolean ac_online = up_daemon_get_on_ac_local (daemon, NULL);
 
 	/* Gather state from each device */
 	array = up_device_list_get_array (daemon->priv->power_devices);
@@ -177,6 +207,8 @@ up_daemon_update_display_battery (UpDaemon *daemon)
 		gint64 time_to_full = 0;
 		gboolean power_supply = FALSE;
 		gboolean charge_threshold_enabled = FALSE;
+		guint charge_start_threshold = 0;
+		guint charge_end_threshold = 0;
 
 		device = g_ptr_array_index (array, i);
 		g_object_get (device,
@@ -191,6 +223,8 @@ up_daemon_update_display_battery (UpDaemon *daemon)
 			      "time-to-full", &time_to_full,
 			      "power-supply", &power_supply,
 			      "charge-threshold-enabled", &charge_threshold_enabled,
+			      "charge-start-threshold", &charge_start_threshold,
+			      "charge-end-threshold", &charge_end_threshold,
 			      NULL);
 
 		if (!present)
@@ -214,6 +248,20 @@ up_daemon_update_display_battery (UpDaemon *daemon)
 		if (kind != UP_DEVICE_KIND_BATTERY ||
 		    power_supply == FALSE)
 			continue;
+
+		/* A battery held by its charge threshold is not discharging even
+		 * if the kernel says so: firmware that idles the battery on AC
+		 * (e.g. the ChromeOS EC in sustain mode) reports the small current
+		 * it still supplies during load peaks as "Discharging". */
+		if (state == UP_DEVICE_STATE_DISCHARGING &&
+		    up_daemon_battery_is_held_by_threshold (ac_online,
+							    charge_threshold_enabled,
+							    charge_start_threshold,
+							    charge_end_threshold,
+							    percentage)) {
+			state = UP_DEVICE_STATE_PENDING_CHARGE;
+			time_to_empty = 0;
+		}
 
 		/*
 		 * If one battery is charging, the composite is charging

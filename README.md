@@ -1,3 +1,13 @@
+> **This is a mirror of [UPower](https://gitlab.freedesktop.org/upower/upower) with patch branches.** UPower develops on
+> gitlab.freedesktop.org, where I have no account yet, so the merge requests are waiting there to be posted.
+>
+> - `master`: upstream master (bc6b320).
+> - `pending-charge`, `udev-model`, `pen`: one proposed change each, on top of `master` (`pen` also needs `udev-model`).
+> - `m3e/1.91.5-1`: UPower 1.91.5 plus those three commits, as built for one Chromebook (Debian 1.91.5-1). The pen
+>   merge is Chromebook-specific (cros_peripheral_charger) and may be refused upstream as too specific.
+>
+> Written with an AI assistant (Claude); the integration tests pass (108/108, `meson test`) on the combined branch.
+
 # UPower
 
 Requirements:

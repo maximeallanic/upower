@@ -2,6 +2,7 @@ rules = [
     '60-upower-battery.rules',
     '95-upower-wup.rules',
     '95-upower-hid.rules',
+    '95-upower-pen.rules',
 ]
 
 hwdb = [

@@ -5107,6 +5107,261 @@ class Tests(dbusmock.DBusTestCase):
         self.assertEqual(self.get_dbus_dev_property(devs[0], "Model"), "Kernel mouse")
         self.stop_daemon()
 
+    def test_pen_battery_merges_digitizer_and_charger(self):
+        """One pen: the digitizer's battery and the pen charger of the machine"""
+
+        i2c = self.testbed.add_device("i2c", "i2c-ELAN2513:00", None, [], [])
+        hid = self.testbed.add_device("hid", "0018:04F3:2F75.0002", i2c, [], [])
+        digitizer = self.testbed.add_device(
+            "power_supply",
+            "hid-0018:04F3:2F75.0002-battery-7",
+            hid,
+            [
+                "type",
+                "Battery",
+                "scope",
+                "Device",
+                "present",
+                "0",
+                "online",
+                "1",
+                "status",
+                "Unknown",
+                "capacity",
+                "0",
+                "model_name",
+                "ELAN2513:00 04F3:2F75",
+            ],
+            [],
+        )
+        self.testbed.add_device(
+            "input",
+            "input/input14",
+            hid,
+            ["name", "ELAN2513:00 04F3:2F75 Stylus"],
+            ["ID_INPUT_TABLET", "1", "ID_INTEGRATION", "internal"],
+        )
+        # An input node of the same digitizer that is not the pen
+        self.testbed.add_device(
+            "input",
+            "input/input13",
+            hid,
+            ["name", "ELAN2513:00 04F3:2F75"],
+            ["ID_INPUT_TOUCHSCREEN", "1", "ID_INTEGRATION", "internal"],
+        )
+        # The embedded controller's pen charger. The udev rule tags it; the
+        # test bed does not run rules.
+        pchg = self.testbed.add_device("platform", "cros-ec-pchg.12.auto", None, [], [])
+        charger = self.testbed.add_device(
+            "power_supply",
+            "peripheral0",
+            pchg,
+            [
+                "type",
+                "Battery",
+                "scope",
+                "Device",
+                "status",
+                "Unknown",
+                "capacity",
+                "0",
+            ],
+            ["UPOWER_PEN_CHARGER", "1"],
+        )
+
+        def settle(dev, **attrs):
+            for key, value in attrs.items():
+                self.testbed.set_attribute(dev, key, value)
+            self.testbed.uevent(dev, "change")
+            time.sleep(0.5)
+
+        def the_pen():
+            devs = self.proxy.EnumerateDevices()
+            self.assertEqual(len(devs), 1, devs)
+            return devs[0]
+
+        self.start_daemon()
+
+        # No news from either source: no pen, and no phantom 0 %
+        self.assertEqual(len(self.proxy.EnumerateDevices()), 0)
+
+        # Docked: the charger speaks
+        settle(charger, status="Charging", capacity="72")
+        pen = the_pen()
+        self.assertEqual(self.get_dbus_dev_property(pen, "Type"), UP_DEVICE_KIND_PEN)
+        self.assertEqual(self.get_dbus_dev_property(pen, "PowerSupply"), False)
+        self.assertEqual(
+            self.get_dbus_dev_property(pen, "Model"), "ELAN2513:00 04F3:2F75 Stylus"
+        )
+        self.assertEqual(
+            self.get_dbus_dev_property(pen, "State"), UP_DEVICE_STATE_CHARGING
+        )
+        self.assertAlmostEqual(self.get_dbus_dev_property(pen, "Percentage"), 72.0)
+
+        # Taken away before the digitizer ever saw it: nothing left to show
+        settle(charger, status="Unknown", capacity="0")
+        self.assertEqual(len(self.proxy.EnumerateDevices()), 0)
+        settle(charger, status="Charging", capacity="72")
+        pen = the_pen()
+
+        # Charged: the charger says so
+        settle(charger, status="Full", capacity="100")
+        pen = the_pen()
+        self.assertEqual(
+            self.get_dbus_dev_property(pen, "State"), UP_DEVICE_STATE_FULLY_CHARGED
+        )
+
+        # In hand, the pen touches the screen: the digitizer is the latest news,
+        # whatever the charger keeps saying
+        settle(digitizer, present="1", status="Discharging", capacity="80")
+        pen = the_pen()
+        self.assertEqual(
+            self.get_dbus_dev_property(pen, "State"), UP_DEVICE_STATE_DISCHARGING
+        )
+        self.assertAlmostEqual(self.get_dbus_dev_property(pen, "Percentage"), 80.0)
+
+        # Back on the charger: the charger is the latest news
+        settle(charger, status="Charging", capacity="81")
+        pen = the_pen()
+        self.assertEqual(
+            self.get_dbus_dev_property(pen, "State"), UP_DEVICE_STATE_CHARGING
+        )
+        self.assertAlmostEqual(self.get_dbus_dev_property(pen, "Percentage"), 81.0)
+
+        # Taken off the charger: its unknown state never wins over a known one
+        settle(charger, status="Unknown", capacity="0")
+        pen = the_pen()
+        self.assertEqual(
+            self.get_dbus_dev_property(pen, "State"), UP_DEVICE_STATE_DISCHARGING
+        )
+        self.assertAlmostEqual(self.get_dbus_dev_property(pen, "Percentage"), 80.0)
+
+        self.stop_daemon()
+
+    def test_pen_battery_docked_charger_wins_at_start(self):
+        """At start the charger, asked live, is current; the digitizer's value is a cache"""
+
+        i2c = self.testbed.add_device("i2c", "i2c-ELAN2513:00", None, [], [])
+        hid = self.testbed.add_device("hid", "0018:04F3:2F75.0002", i2c, [], [])
+        self.testbed.add_device(
+            "power_supply",
+            "hid-0018:04F3:2F75.0002-battery-7",
+            hid,
+            [
+                "type",
+                "Battery",
+                "scope",
+                "Device",
+                "present",
+                "1",
+                "online",
+                "1",
+                "status",
+                "Discharging",
+                "capacity",
+                "80",
+            ],
+            [],
+        )
+        self.testbed.add_device(
+            "input",
+            "input/input14",
+            hid,
+            ["name", "Stylus"],
+            ["ID_INPUT_TABLET", "1", "ID_INTEGRATION", "internal"],
+        )
+        pchg = self.testbed.add_device("platform", "cros-ec-pchg.12.auto", None, [], [])
+        self.testbed.add_device(
+            "power_supply",
+            "peripheral0",
+            pchg,
+            ["type", "Battery", "scope", "Device", "status", "Full", "capacity", "100"],
+            ["UPOWER_PEN_CHARGER", "1"],
+        )
+
+        self.start_daemon()
+        devs = self.proxy.EnumerateDevices()
+        self.assertEqual(len(devs), 1)
+        self.assertEqual(
+            self.get_dbus_dev_property(devs[0], "State"), UP_DEVICE_STATE_FULLY_CHARGED
+        )
+        self.assertAlmostEqual(self.get_dbus_dev_property(devs[0], "Percentage"), 100.0)
+
+        self.stop_daemon()
+
+    def test_pen_battery_stale_charger_loses_to_digitizer(self):
+        """A charger that never drops its pen does not win over the digitizer"""
+
+        i2c = self.testbed.add_device("i2c", "i2c-ELAN2513:00", None, [], [])
+        hid = self.testbed.add_device("hid", "0018:04F3:2F75.0002", i2c, [], [])
+        digitizer = self.testbed.add_device(
+            "power_supply",
+            "hid-0018:04F3:2F75.0002-battery-7",
+            hid,
+            [
+                "type",
+                "Battery",
+                "scope",
+                "Device",
+                "present",
+                "0",
+                "online",
+                "1",
+                "status",
+                "Unknown",
+                "capacity",
+                "0",
+            ],
+            [],
+        )
+        self.testbed.add_device(
+            "input",
+            "input/input14",
+            hid,
+            ["name", "Stylus"],
+            ["ID_INPUT_TABLET", "1", "ID_INTEGRATION", "internal"],
+        )
+        pchg = self.testbed.add_device("platform", "cros-ec-pchg.12.auto", None, [], [])
+        self.testbed.add_device(
+            "power_supply",
+            "peripheral0",
+            pchg,
+            [
+                "type",
+                "Battery",
+                "scope",
+                "Device",
+                "status",
+                "Charging",
+                "capacity",
+                "80",
+            ],
+            ["UPOWER_PEN_CHARGER", "1"],
+        )
+
+        # The charger already holds a pen when the daemon starts
+        self.start_daemon()
+        devs = self.proxy.EnumerateDevices()
+        self.assertEqual(len(devs), 1)
+        self.assertEqual(
+            self.get_dbus_dev_property(devs[0], "State"), UP_DEVICE_STATE_CHARGING
+        )
+
+        # The pen is in hand and touches the screen; the charger says nothing new
+        self.testbed.set_attribute(digitizer, "present", "1")
+        self.testbed.set_attribute(digitizer, "status", "Discharging")
+        self.testbed.set_attribute(digitizer, "capacity", "79")
+        self.testbed.uevent(digitizer, "change")
+        time.sleep(0.5)
+        devs = self.proxy.EnumerateDevices()
+        self.assertEqual(len(devs), 1)
+        self.assertEqual(
+            self.get_dbus_dev_property(devs[0], "State"), UP_DEVICE_STATE_DISCHARGING
+        )
+        self.assertAlmostEqual(self.get_dbus_dev_property(devs[0], "Percentage"), 79.0)
+
+        self.stop_daemon()
+
     def test_virtual_unparented_device(self):
         """Unparented virtual input device"""
 

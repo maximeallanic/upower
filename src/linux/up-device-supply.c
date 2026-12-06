@@ -250,6 +250,21 @@ sysfs_get_capacity_level (GUdevDevice   *native,
 	return ret;
 }
 
+/* The udev property UPOWER_MODEL, when set on the power supply, replaces the
+ * name the kernel and the input nodes give the device. */
+static void
+up_device_supply_apply_model_override (GUdevDevice *native,
+				       gchar      **model)
+{
+	const gchar *override = g_udev_device_get_property (native, "UPOWER_MODEL");
+
+	if (override == NULL || override[0] == '\0')
+		return;
+	g_free (*model);
+	*model = g_strdup (override);
+	up_make_safe_string (*model);
+}
+
 static gboolean
 up_device_supply_refresh_device (UpDeviceSupply *supply,
 				 UpRefreshReason reason)
@@ -270,6 +285,8 @@ up_device_supply_refresh_device (UpDeviceSupply *supply,
 
 		/* get values which may be blank */
 		model_name = up_device_supply_get_string (native, "model_name");
+		/* A udev rule may name the device (UPOWER_MODEL) */
+		up_device_supply_apply_model_override (native, &model_name);
 		serial_number = up_device_supply_get_string (native, "serial_number");
 
 		/* some vendors fill this with binary garbage */
@@ -493,6 +510,8 @@ up_device_supply_sibling_discovered_guess_type (UpDevice *device,
 			is_same_parent = TRUE;
 
 		new_model_name = up_device_supply_get_string (input, "name");
+		/* ...unless a udev rule named the device (UPOWER_MODEL) */
+		up_device_supply_apply_model_override (native_device, &new_model_name);
 		/* The model name of a device component may be different. For example, DualSense
 		 * joystick owns "Sony Interactive Entertainment DualSense Wireless Controller"
 		 * for the joystick and "Sony Interactive Entertainment DualSense Wireless Controller
